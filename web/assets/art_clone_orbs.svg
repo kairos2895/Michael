@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 220" width="640" height="220" aria-hidden="true">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#191C28" />
+      <stop offset="100%" stop-color="#22263C" />
+    </linearGradient>
+    <radialGradient id="leftOrb" cx="38%" cy="40%" r="55%">
+      <stop offset="0%" stop-color="#8E9BF5" stop-opacity="0.62" />
+      <stop offset="68%" stop-color="#8E9BF5" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#8E9BF5" stop-opacity="0.04" />
+    </radialGradient>
+    <radialGradient id="rightOrb" cx="62%" cy="40%" r="55%">
+      <stop offset="0%" stop-color="#F2B463" stop-opacity="0.62" />
+      <stop offset="68%" stop-color="#F2B463" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#F2B463" stop-opacity="0.04" />
+    </radialGradient>
+  </defs>
+  <rect width="640" height="220" fill="url(#bg)" />
+  <path d="M90,136 C190,40 450,40 550,136" fill="none" stroke="#8E9BF5" stroke-opacity="0.20" stroke-width="1.3" />
+  <path d="M78,94 C196,192 444,192 562,94" fill="none" stroke="#F2B463" stroke-opacity="0.18" stroke-width="1.3" />
+  <circle cx="268" cy="110" r="70" fill="url(#leftOrb)" stroke="#8E9BF5" stroke-opacity="0.45" stroke-width="1.4" />
+  <circle cx="372" cy="110" r="70" fill="url(#rightOrb)" stroke="#F2B463" stroke-opacity="0.45" stroke-width="1.4" />
+  <path d="M320,90 L324.5,105.5 L340,110 L324.5,114.5 L320,130 L315.5,114.5 L300,110 L315.5,105.5 Z" fill="#F2F0EC" />
+</svg>

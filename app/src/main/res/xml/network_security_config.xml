@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Strict HTTPS-only network policy. Cleartext HTTP is blocked globally.
+     Only Google OAuth/Drive HTTPS endpoints are contacted by DriveSyncClient. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

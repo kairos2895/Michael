@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="obsidian_canvas">#FF11131B</color>
+    <color name="slate_surface">#FF191C28</color>
+    <color name="indigo_glow">#FF8E9BF5</color>
+    <color name="amber_spark">#FFF2B463</color>
+</resources>

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="512" height="512" role="img" aria-label="Michael logo">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="70%">
+      <stop offset="0%" stop-color="#262B47" />
+      <stop offset="65%" stop-color="#151824" />
+      <stop offset="100%" stop-color="#0E1018" />
+    </radialGradient>
+  </defs>
+  <!-- Full-bleed square for maskable icons -->
+  <rect width="108" height="108" rx="0" fill="url(#bg)" />
+  <circle cx="54" cy="54" r="34" fill="none" stroke="#8E9BF5" stroke-opacity="0.14" stroke-width="0.9" />
+  <path d="M33,69 C33,47 44,37 54,50 C48,55 45,62 45,69" fill="none" stroke="#8E9BF5" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M75,69 C75,47 64,37 54,50 C60,55 63,62 63,69" fill="none" stroke="#F2F0EC" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M54,29 L56.4,35.6 L63,38 L56.4,40.4 L54,47 L51.6,40.4 L45,38 L51.6,35.6 Z" fill="#F2B463" />
+</svg>

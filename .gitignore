@@ -1,0 +1,64 @@
+# Android / Gradle / IDE
+*.iml
+.gradle/
+build/
+/local.properties
+local.properties
+/captures
+.externalNativeBuild
+.cxx
+.idea/
+*.apk
+*.aab
+*.ap_
+*.dex
+app/release/
+
+# Keystores & signing
+*.jks
+*.keystore
+keystore.properties
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+
+# Michael private runtime artifacts, datasets & model weights
+.venv/
+venv/
+env/
+orchestrator/.state/
+adapters/
+training/kaggle/train_kaggle_bundled.py
+*.enc
+*.jsonl
+*.jsonl.enc
+*.gguf
+*.gguf.enc
+*.safetensors
+*.bin
+*.tmp
+*.bak
+*.sqlite*
+*.db
+
+# Credentials, OAuth files & secrets (never commit)
+.env
+.env.*
+*.dpapi
+*.pem
+*.key
+kaggle.json
+client_secret*.json
+credentials.json
+token.json
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+*.egg-info/

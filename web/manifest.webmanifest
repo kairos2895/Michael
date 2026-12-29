@@ -1,0 +1,23 @@
+{
+  "name": "Michael — Private Persona Vault",
+  "short_name": "Michael",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#11131B",
+  "theme_color": "#11131B",
+  "description": "Local-first encrypted personality reflection vault and private local LLM companion.",
+  "icons": [
+    {
+      "src": "assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/icon_maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}

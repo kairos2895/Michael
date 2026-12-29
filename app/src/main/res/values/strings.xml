@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Michael</string>
+    <string name="notif_channel_name">Personality Reflections</string>
+    <string name="notif_channel_desc">Occasional private nudges to answer a reflection card</string>
+    <string name="notif_title">Quick reflection</string>
+    <string name="notif_body">Ready when you are — answer 1 or breeze through 10.</string>
+    <string name="notif_action_one">Answer 1</string>
+    <string name="notif_action_ten">Quick 10</string>
+    <string name="notif_action_snooze">Later</string>
+</resources>

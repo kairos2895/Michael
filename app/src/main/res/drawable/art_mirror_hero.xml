@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="360dp"
+    android:height="160dp"
+    android:viewportWidth="360"
+    android:viewportHeight="160">
+    <!-- Deep obsidian-slate sky -->
+    <path android:pathData="M0,0h360v160h-360z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="0" android:startY="0" android:endX="360" android:endY="160" android:type="linear">
+                <item android:color="#1E233A" android:offset="0.0" />
+                <item android:color="#141724" android:offset="0.58" />
+                <item android:color="#1E1814" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Soft periwinkle mist (left) -->
+    <path android:pathData="M0,0h220v160h-220z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:centerX="70" android:centerY="46" android:gradientRadius="135" android:type="radial">
+                <item android:color="#2E8E9BF5" android:offset="0.0" />
+                <item android:color="#008E9BF5" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Warm amber sun-arch glow (right) -->
+    <path android:pathData="M140,0h220v160h-220z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:centerX="272" android:centerY="92" android:gradientRadius="128" android:type="radial">
+                <item android:color="#4CF2B463" android:offset="0.0" />
+                <item android:color="#14F2B463" android:offset="0.55" />
+                <item android:color="#00F2B463" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Horizon arch (upper) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M214,96 A58,58 0 0,1 330,96"
+        android:strokeWidth="1.8"
+        android:strokeColor="#B8F2B463"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#26F2B463"
+        android:pathData="M236,96 A36,36 0 0,1 308,96 Z" />
+    <!-- Mirrored arch reflection (lower) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M222,102 A50,24 0 0,0 322,102"
+        android:strokeWidth="1.4"
+        android:strokeColor="#60F2B463"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M238,116 A34,14 0 0,0 306,116"
+        android:strokeWidth="1.0"
+        android:strokeColor="#408E9BF5"
+        android:strokeLineCap="round" />
+    <!-- Still mirror horizon lines -->
+    <path android:fillColor="#00000000" android:pathData="M0,96 L360,96" android:strokeWidth="1.0" android:strokeColor="#38F2F0EC" />
+    <path android:fillColor="#00000000" android:pathData="M180,112 L348,112" android:strokeWidth="0.9" android:strokeColor="#288E9BF5" android:strokeLineCap="round" />
+    <path android:fillColor="#00000000" android:pathData="M210,126 L332,126" android:strokeWidth="0.8" android:strokeColor="#26F2B463" android:strokeLineCap="round" />
+    <path android:fillColor="#00000000" android:pathData="M236,139 L312,139" android:strokeWidth="0.7" android:strokeColor="#208E9BF5" android:strokeLineCap="round" />
+</vector>
