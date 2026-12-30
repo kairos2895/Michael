@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Michael Sync</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #11131b;
+      --surface: #191c28;
+      --border: #30364c;
+      --text: #f2f0ec;
+      --muted: #b2b8c9;
+      --accent: #f2b463;
+      --indigo: #8e9bf5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: radial-gradient(circle at 20% 0%, #1c2136 0%, var(--bg) 56%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.6;
+    }
+    main {
+      max-width: 640px;
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 32px;
+    }
+    .tag {
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    h1 {
+      margin: 8px 0 12px;
+      font-family: Georgia, "Palatino Linotype", serif;
+      font-weight: 500;
+      font-size: 32px;
+    }
+    p { color: var(--muted); margin: 0 0 14px; }
+    ul { color: var(--muted); padding-left: 20px; margin: 0 0 20px; }
+    li { margin-bottom: 6px; }
+    a { color: var(--indigo); text-decoration: none; font-weight: 600; }
+    a:hover { text-decoration: underline; }
+    footer {
+      margin-top: 24px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 14px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="tag">Personal End-to-End Encrypted Tool</div>
+    <h1>Michael Sync</h1>
+    <p>
+      <strong>Michael Sync</strong> is a personal, single-user utility that synchronizes
+      client-side encrypted reflection snapshots and LoRA adapter artifacts across the
+      owner's own Android device, local desktop companion, and private training workflow.
+    </p>
+    <ul>
+      <li>Uses only the narrow Google Drive <code>https://www.googleapis.com/auth/drive.file</code> scope to read and write encrypted files created by this app inside a dedicated <code>Michael</code> folder.</li>
+      <li>All payloads are encrypted client-side with AES-256-GCM before upload; plaintext responses never touch Google Drive.</li>
+      <li>Does not access other Drive files, sell data, display ads, or share information with third parties.</li>
+    </ul>
+    <p>
+      Read the <a href="./privacy.html">Privacy Policy</a> for details on data access,
+      storage, retention, and revocation.
+    </p>
+    <footer>
+      Contact: <a href="mailto:kairostempest2895@gmail.com">kairostempest2895@gmail.com</a>
+      &nbsp;&middot;&nbsp;
+      <a href="./privacy.html">Privacy Policy</a>
+    </footer>
+  </main>
+</body>
+</html>
