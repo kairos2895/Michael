@@ -38,7 +38,7 @@ from orchestrator import sync_and_train as orch  # noqa: E402
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
-    "connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; "
+    "connect-src 'self' http://127.0.0.1:* http://localhost:*; "
     "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';"
 )
 ALLOWED_FILES = {

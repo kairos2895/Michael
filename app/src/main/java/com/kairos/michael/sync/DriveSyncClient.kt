@@ -128,10 +128,25 @@ object DriveSyncClient {
                 }
             }
 
+            // 3. Read non-sensitive remote Kaggle training heartbeat (strictly enum state + timestamp).
+            var remoteState: String? = status.remoteTrainState
+            var remoteUpdatedMs = status.remoteTrainUpdatedAtMs
+            val statusLookup = findFileIdInFolder(bearer, folderId, "train_status_${creds.personaTag}.json")
+            if (statusLookup is LookupResult.Found) {
+                val rawStatus = downloadBytesBounded(bearer, statusLookup.id, 4 * 1024)
+                if (rawStatus != null) {
+                    val parsedRemote = parseRemoteTrainStatus(rawStatus, creds.personaTag)
+                    if (parsedRemote != null) {
+                        remoteState = parsedRemote.first
+                        remoteUpdatedMs = parsedRemote.second
+                    }
+                }
+            }
+
             val finalPending = SyncCredentialsStore.hasPendingOutbox(context, creds.personaTag)
             val nowMs = System.currentTimeMillis()
             val updated = SyncCredentialsStore.updateStatus(context) { cur ->
-                when (adapterOutcome) {
+                val base = when (adapterOutcome) {
                     is AdapterCheckResult.Updated -> cur.copy(
                         lastSyncAtMs = nowMs,
                         outboxPending = finalPending,
@@ -141,27 +156,61 @@ object DriveSyncClient {
                         activeAdapterCreatedAtMs = adapterOutcome.createdAtMs,
                         activeAdapterSha256 = adapterOutcome.adapterSha256,
                         backupAdapterVersion = adapterOutcome.prevVersion,
+                        remoteTrainState = remoteState,
+                        remoteTrainUpdatedAtMs = remoteUpdatedMs,
                         stateLabel = "Synced • Updated adapter ${adapterOutcome.version}"
                     )
                     is AdapterCheckResult.Warning -> cur.copy(
                         lastSyncAtMs = nowMs,
                         outboxPending = finalPending,
                         retryCount = 0,
+                        remoteTrainState = remoteState,
+                        remoteTrainUpdatedAtMs = remoteUpdatedMs,
                         stateLabel = "Synced • ${adapterOutcome.reason}".take(100)
                     )
                     AdapterCheckResult.NoUpdate -> cur.copy(
                         lastSyncAtMs = nowMs,
                         outboxPending = finalPending,
                         retryCount = 0,
-                        stateLabel = "Synced"
+                        remoteTrainState = remoteState,
+                        remoteTrainUpdatedAtMs = remoteUpdatedMs,
+                        stateLabel = when (remoteState) {
+                            "training" -> "Synced • Training ongoing on Kaggle T4"
+                            "error" -> "Synced • Last Kaggle run failed"
+                            else -> "Synced"
+                        }
                     )
                 }
+                base
             }
             return SyncOutcome.Success(updated.stateLabel)
         } catch (_: Exception) {
             return markRetry(context, "Network error — will retry automatically.")
         } finally {
             CryptoEnvelope.zeroize(tokenBytes)
+        }
+    }
+
+    private fun parseRemoteTrainStatus(bytes: ByteArray, expectedTag: String): Pair<String, Long>? {
+        return try {
+            val text = InputValidator.decodeUtf8Strict(bytes)
+            InputValidator.requireSafeJsonDepth(text, 2)
+            val obj = JSONObject(text)
+            val schema = obj.opt("schemaVersion")
+            if (schema !is Int || schema != 1) return null
+            if (obj.optString("personaTag", "") != expectedTag) return null
+            val st = obj.optString("state", "")
+            if (st != "idle" && st != "training" && st != "error") return null
+            val updatedAt = when (val v = obj.opt("updatedAtMs")) {
+                is Int -> v.toLong()
+                is Long -> v
+                else -> return null
+            }
+            val now = System.currentTimeMillis()
+            if (updatedAt <= 0L || updatedAt > now + SyncCrypto.MAX_CLOCK_SKEW_MS) return null
+            st to updatedAt
+        } catch (_: Exception) {
+            null
         }
     }
 

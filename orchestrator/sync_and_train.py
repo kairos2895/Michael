@@ -27,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ import time
 import urllib.parse
 import webbrowser
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -169,6 +171,8 @@ def _atomic_write_json(target: Path, obj: dict[str, Any]) -> None:
 
 
 def _clean_err(exc: Exception) -> str:
+    if type(exc).__name__ == "InvalidTag":
+        return "Passphrase mismatch (Web/Android snapshot passphrase differs from oauth-setup passphrase)."
     msg = f"{type(exc).__name__}: {str(exc)}"
     return re.sub(r"[\r\n\t]+", " ", msg)[:120]
 
@@ -260,6 +264,9 @@ def _default_status() -> dict[str, Any]:
         "activeAdapterSha256": None,
         "backupAdapterVersion": None,
         "retryCount": 0,
+        "lastScheduledSlotMs": 0,
+        "lastScheduledErrorAtMs": 0,
+        "scheduledRetryCount": 0,
     }
 
 
@@ -672,101 +679,249 @@ def _read_kaggle_slug() -> str:
     return slug
 
 
-def run_train(force: bool = False) -> dict[str, Any]:
-    with single_flight_lock():
-        creds = load_credentials()
-        status = load_status()
-        status = _sync_unlocked(creds, status)
+def _publish_remote_train_status(creds: dict[str, str], state: str) -> None:
+    """Publishes a tiny, strictly non-sensitive training heartbeat to Drive for Android."""
+    if state not in ("idle", "training", "error"):
+        return
+    drive = drive_client.DriveClient(
+        creds["client_id"], creds["refresh_token"], creds.get("client_secret", "")
+    )
+    try:
+        tag = ce.persona_tag(creds["persona_id"])
+        folder_id = drive.find_or_create_folder()
+        payload = json.dumps({
+            "schemaVersion": 1,
+            "personaTag": tag,
+            "state": state,
+            "updatedAtMs": int(time.time() * 1000),
+        }).encode("utf-8")
+        drive.upload_bytes_in_place(folder_id, f"train_status_{tag}.json", payload)
+    except Exception:
+        # Heartbeat is best-effort; never interrupt training on a transient Drive blip.
+        pass
+    finally:
+        drive.clear_token_cache()
 
-        non_holdout = int(status.get("nonHoldoutAnswers") or 0)
-        if non_holdout < MIN_TRAIN_ANSWERS:
-            status["state"] = "idle"
-            status["message"] = f"Need at least {MIN_TRAIN_ANSWERS} non-holdout answers to train (have {non_holdout})."
-            save_status(status)
-            return status
 
-        last_trained_sha = status.get("lastTrainedContentSha256")
-        last_trained_count = int(status.get("lastTrainedNonHoldoutCount") or 0)
-        content_sha = status.get("lastMergedContentSha256")
-        new_since = max(0, non_holdout - last_trained_count)
+def _train_unlocked(force: bool = False) -> dict[str, Any]:
+    creds = load_credentials()
+    status = load_status()
+    status = _sync_unlocked(creds, status)
 
-        if not force and content_sha == last_trained_sha:
-            status["state"] = "idle"
-            status["message"] = "No new answers since last trained adapter."
-            save_status(status)
-            return status
-        if not force and last_trained_sha and new_since < MIN_NEW_ANSWERS_FOR_AUTO_TRAIN:
-            status["state"] = "idle"
-            status["message"] = f"{new_since}/{MIN_NEW_ANSWERS_FOR_AUTO_TRAIN} new non-holdout answers — waiting for batch."
-            save_status(status)
-            return status
-
-        slug = _read_kaggle_slug()
-        kaggle_bin = _find_kaggle_exe()
-
-        bundle_kaggle.build_bundle()
-        prev_adapter_ts = int(status.get("activeAdapterCreatedAtMs") or 0)
-        status["state"] = "training"
-        status["message"] = "Pushing private Kaggle T4 GPU training run..."
+    non_holdout = int(status.get("nonHoldoutAnswers") or 0)
+    if non_holdout < MIN_TRAIN_ANSWERS:
+        status["state"] = "idle"
+        status["message"] = f"Need at least {MIN_TRAIN_ANSWERS} non-holdout answers to train (have {non_holdout})."
         save_status(status)
+        return status
 
-        try:
-            push = subprocess.run(
-                [kaggle_bin, "kernels", "push", "-p", str(KAGGLE_DIR)],
+    last_trained_sha = status.get("lastTrainedContentSha256")
+    last_trained_count = int(status.get("lastTrainedNonHoldoutCount") or 0)
+    content_sha = status.get("lastMergedContentSha256")
+    new_since = max(0, non_holdout - last_trained_count)
+
+    if not force and content_sha == last_trained_sha:
+        status["state"] = "idle"
+        status["message"] = "No new answers since last trained adapter."
+        save_status(status)
+        return status
+    if not force and last_trained_sha and new_since < MIN_NEW_ANSWERS_FOR_AUTO_TRAIN:
+        status["state"] = "idle"
+        status["message"] = f"{new_since}/{MIN_NEW_ANSWERS_FOR_AUTO_TRAIN} new non-holdout answers — waiting for batch."
+        save_status(status)
+        return status
+
+    slug = _read_kaggle_slug()
+    kaggle_bin = _find_kaggle_exe()
+
+    bundle_kaggle.build_bundle()
+    prev_adapter_ts = int(status.get("activeAdapterCreatedAtMs") or 0)
+    status["state"] = "training"
+    status["message"] = "Pushing private Kaggle T4 GPU training run..."
+    save_status(status)
+
+    try:
+        push = subprocess.run(
+            [kaggle_bin, "kernels", "push", "-p", str(KAGGLE_DIR)],
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if push.returncode != 0:
+            raise RuntimeError(f"kaggle kernels push failed (exit {push.returncode}).")
+
+        _publish_remote_train_status(creds, "training")
+
+        delay = 30
+        deadline = time.monotonic() + 45 * 60
+        final_state = ""
+        while time.monotonic() < deadline:
+            status["message"] = "Training on private Kaggle T4 GPU (waiting for completion)..."
+            save_status(status)
+            time.sleep(delay)
+            delay = min(90, delay + 15)
+            poll = subprocess.run(
+                [kaggle_bin, "kernels", "status", "--", slug],
                 shell=False,
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=60,
             )
-            if push.returncode != 0:
-                raise RuntimeError(f"kaggle kernels push failed (exit {push.returncode}).")
+            if poll.returncode != 0:
+                continue
+            out_lower = (poll.stdout or "").lower()
+            if re.search(r"has status [\"']?complete[\"']?|kernelworkerstatus\.complete", out_lower):
+                final_state = "complete"
+                break
+            if re.search(r"has status [\"']?(error|cancelled|canceled)[\"']?|kernelworkerstatus\.(error|cancel)", out_lower):
+                final_state = "failed"
+                break
 
-            delay = 30
-            deadline = time.monotonic() + 45 * 60
-            final_state = ""
-            while time.monotonic() < deadline:
-                status["message"] = "Training on private Kaggle T4 GPU (waiting for completion)..."
-                save_status(status)
-                time.sleep(delay)
-                delay = min(90, delay + 15)
-                poll = subprocess.run(
-                    [kaggle_bin, "kernels", "status", "--", slug],
-                    shell=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
-                if poll.returncode != 0:
-                    continue
-                out_lower = (poll.stdout or "").lower()
-                if re.search(r"has status [\"']?complete[\"']?|kernelworkerstatus\.complete", out_lower):
-                    final_state = "complete"
-                    break
-                if re.search(r"has status [\"']?(error|cancelled|canceled)[\"']?|kernelworkerstatus\.(error|cancel)", out_lower):
-                    final_state = "failed"
-                    break
+        if final_state != "complete":
+            raise RuntimeError("Kaggle training run did not complete cleanly (check your private Kaggle notebook).")
 
-            if final_state != "complete":
-                raise RuntimeError("Kaggle training run did not complete cleanly (check your private Kaggle notebook).")
-
-            status = _sync_unlocked(creds, status)
-            if int(status.get("activeAdapterCreatedAtMs") or 0) > prev_adapter_ts:
-                status["lastTrainAtMs"] = int(time.time() * 1000)
-                status["lastTrainedContentSha256"] = content_sha
-                status["lastTrainedNonHoldoutCount"] = non_holdout
-                status["state"] = "idle"
-                status["message"] = f"Trained & verified adapter {status['activeAdapterVersion']}"
-                save_status(status)
-            else:
-                status["state"] = "error"
-                status["message"] = "Kaggle finished, but no newer verified adapter was found on Drive."
-                save_status(status)
-            return status
-        except Exception as exc:
-            status["state"] = "error"
-            status["message"] = f"Train failed: {_clean_err(exc)}"
+        status = _sync_unlocked(creds, status)
+        if int(status.get("activeAdapterCreatedAtMs") or 0) > prev_adapter_ts:
+            _publish_remote_train_status(creds, "idle")
+            status["lastTrainAtMs"] = int(time.time() * 1000)
+            status["lastTrainedContentSha256"] = content_sha
+            status["lastTrainedNonHoldoutCount"] = non_holdout
+            status["state"] = "idle"
+            status["message"] = f"Trained & verified adapter {status['activeAdapterVersion']}"
             save_status(status)
+        else:
+            _publish_remote_train_status(creds, "error")
+            status["state"] = "error"
+            status["message"] = "Kaggle finished, but no newer verified adapter was found on Drive."
+            save_status(status)
+        return status
+    except Exception as exc:
+        _publish_remote_train_status(creds, "error")
+        status["state"] = "error"
+        status["message"] = f"Train failed: {_clean_err(exc)}"
+        save_status(status)
+        raise
+
+
+def run_train(force: bool = False, scheduled_slot_ms: int | None = None) -> dict[str, Any]:
+    with single_flight_lock():
+        try:
+            res = _train_unlocked(force=force)
+        except Exception:
+            if scheduled_slot_ms is not None:
+                st = load_status()
+                st["lastScheduledErrorAtMs"] = int(time.time() * 1000)
+                st["scheduledRetryCount"] = min(100, int(st.get("scheduledRetryCount") or 0) + 1)
+                save_status(st)
             raise
+        if scheduled_slot_ms is not None and res.get("state") != "error":
+            res["lastScheduledSlotMs"] = max(int(res.get("lastScheduledSlotMs") or 0), scheduled_slot_ms)
+            res["lastScheduledErrorAtMs"] = 0
+            res["scheduledRetryCount"] = 0
+            save_status(res)
+        return res
+
+
+def _parse_schedule_time(schedule_time: str) -> tuple[int, int]:
+    m = re.fullmatch(r"\A([01]\d|2[0-3]):([0-5]\d)\Z", schedule_time.strip())
+    if not m:
+        raise ValueError("schedule-time must be 24-hour HH:MM (e.g. 21:30).")
+    return int(m.group(1)), int(m.group(2))
+
+
+def evaluate_schedule_window(
+    now: datetime,
+    schedule_time: str = "21:30",
+    last_completed_slot_ms: int = 0,
+    min_lead_minutes: int = 60,
+    last_error_at_ms: int = 0,
+    error_retry_count: int = 0,
+) -> tuple[bool, int, str]:
+    """Determines whether a scheduled catch-up run should execute right now.
+
+    Runs once per daily slot when online, or catches up later as long as at least
+    `min_lead_minutes` remain before the next day's scheduled run.
+    """
+    hour, minute = _parse_schedule_time(schedule_time)
+    if type(min_lead_minutes) is not int or not (1 <= min_lead_minutes <= 720):
+        raise ValueError("min-lead-minutes must be an integer between 1 and 720.")
+    now_local = now.astimezone() if now.tzinfo is None else now
+    tz = now_local.tzinfo
+    today = now_local.date()
+    today_slot = datetime(today.year, today.month, today.day, hour, minute, tzinfo=tz)
+    if now_local >= today_slot:
+        last_slot = today_slot
+        next_day = today + timedelta(days=1)
+        next_slot = datetime(next_day.year, next_day.month, next_day.day, hour, minute, tzinfo=tz)
+    else:
+        prev_day = today - timedelta(days=1)
+        last_slot = datetime(prev_day.year, prev_day.month, prev_day.day, hour, minute, tzinfo=tz)
+        next_slot = today_slot
+
+    last_slot_ms = int(last_slot.timestamp() * 1000)
+    completed_ms = max(0, int(last_completed_slot_ms or 0))
+    if completed_ms >= last_slot_ms:
+        return False, last_slot_ms, "Already completed for current daily window."
+
+    cutoff = next_slot - timedelta(minutes=min_lead_minutes)
+    if now_local >= cutoff:
+        return (
+            False,
+            last_slot_ms,
+            f"Within {min_lead_minutes}m of next scheduled run ({schedule_time}) — skipping catch-up.",
+        )
+
+    err_ms = max(0, int(last_error_at_ms or 0))
+    retries = max(0, int(error_retry_count or 0))
+    if err_ms > 0:
+        cooldown_min = min(60, 15 * max(1, retries))
+        if int(now_local.timestamp() * 1000) < err_ms + cooldown_min * 60_000:
+            return False, last_slot_ms, f"Waiting {cooldown_min}m retry backoff after previous scheduled error."
+
+    return True, last_slot_ms, "Due for scheduled run."
+
+
+def _has_internet(host: str = "oauth2.googleapis.com", port: int = 443, timeout: float = 3.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def run_scheduled_train(
+    schedule_time: str = "21:30",
+    min_lead_minutes: int = 60,
+    force: bool = False,
+) -> dict[str, Any]:
+    _parse_schedule_time(schedule_time)
+    if type(min_lead_minutes) is not int or not (1 <= min_lead_minutes <= 720):
+        raise ValueError("min-lead-minutes must be an integer between 1 and 720.")
+    if not is_configured():
+        return {"skipped": True, "reason": "Orchestrator not configured."}
+
+    st = load_status()
+    should_run, slot_ms, reason = evaluate_schedule_window(
+        datetime.now().astimezone(),
+        schedule_time=schedule_time,
+        last_completed_slot_ms=int(st.get("lastScheduledSlotMs") or 0),
+        min_lead_minutes=min_lead_minutes,
+        last_error_at_ms=int(st.get("lastScheduledErrorAtMs") or 0),
+        error_retry_count=int(st.get("scheduledRetryCount") or 0),
+    )
+    if not should_run:
+        return {"skipped": True, "reason": reason}
+    if not _has_internet():
+        return {"skipped": True, "reason": "Offline — will retry when internet is available."}
+
+    try:
+        res = run_train(force=force, scheduled_slot_ms=slot_ms)
+    except RuntimeError as exc:
+        if "already running" in str(exc).lower():
+            return {"skipped": True, "reason": "Another sync or train job is already running."}
+        raise
+    return {"skipped": False, "status": get_safe_status(), "state": res.get("state", "idle")}
 
 
 # ---------------------------------------------------------------------------
@@ -923,24 +1078,135 @@ def run_oauth_setup() -> None:
     print("  8. MICHAEL_BASE_MODEL_REVISION      (40-char HF commit SHA of unsloth/Qwen3-4B)")
 
 
+def run_show_setup_values() -> None:
+    """Interactively displays sealed setup values in a local TTY for Android/Kaggle onboarding.
+
+    Refuses piped/redirected output, requires explicit 'YES', and never prints the passphrase.
+    """
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise SystemExit("Refusing to print setup secrets to a non-interactive terminal or pipe.")
+    confirm = input(
+        "This will display your OAuth refresh token and Kaggle signing key in THIS terminal.\n"
+        "Make sure nobody is viewing/recording your screen. Type YES to continue: "
+    ).strip()
+    if confirm != "YES":
+        raise SystemExit("Aborted.")
+
+    creds = load_credentials()
+    try:
+        tag = ce.persona_tag(creds["persona_id"])
+        print("\n=== Android Sync Tab Values (Michael -> Sync -> Daily Drive Auto-Sync) ===")
+        print(f"Client ID:           {creds['client_id']}")
+        print(f"Client Secret:       {creds.get('client_secret', '')}")
+        print(f"Refresh Token:       {creds['refresh_token']}")
+        print(f"Manifest Public Key: {creds['manifest_public_key_b64']}")
+        print("Export Passphrase:   (the passphrase you chose — intentionally NOT printed)")
+
+        print("\n=== Private Kaggle Notebook Secrets (Add-ons -> Secrets) ===")
+        print(f"MICHAEL_PERSONA_TAG:          {tag}")
+        print(f"MICHAEL_GDRIVE_CLIENT_ID:     {creds['client_id']}")
+        print(f"MICHAEL_GDRIVE_CLIENT_SECRET: {creds.get('client_secret', '')}")
+        print(f"MICHAEL_GDRIVE_REFRESH_TOKEN: {creds['refresh_token']}")
+        if creds.get("manifest_private_key_b64"):
+            print(f"MICHAEL_MANIFEST_SIGNING_KEY_B64: {creds['manifest_private_key_b64']}")
+        else:
+            print("MICHAEL_MANIFEST_SIGNING_KEY_B64: (not stored in creds.dpapi — re-run oauth-setup)")
+        print("MICHAEL_SYNC_PASSPHRASE:          (the passphrase you chose — intentionally NOT printed)")
+        print("MICHAEL_LLAMA_CPP_COMMIT:         (40-char SHA from github.com/ggml-org/llama.cpp/commits/master)")
+        print("\nTip: Close this terminal or run `cls` after copying so secrets don't stay on screen.")
+    finally:
+        creds.clear()
+        del creds
+
+
+def build_android_sync_config_envelope(creds: dict[str, str], iterations: int = ce.DEFAULT_ITERATIONS) -> bytes:
+    """Encrypts ONLY Android's sync setup fields with MCL1 (NO passphrase, NO signing private key)."""
+    pid = ce.validate_persona_id(creds["persona_id"])
+    tag = ce.persona_tag(pid)
+    pub_b64 = creds["manifest_public_key_b64"].strip()
+    ce._load_ec_public_key(pub_b64)
+    payload = json.dumps({
+        "type": "sync_config",
+        "schemaVersion": 1,
+        "personaId": pid,
+        "personaTag": tag,
+        "clientId": creds["client_id"].strip(),
+        "clientSecret": creds.get("client_secret", "").strip(),
+        "refreshToken": creds["refresh_token"].strip(),
+        "manifestPublicKeyB64": pub_b64,
+    }, separators=(",", ":")).encode("utf-8")
+    try:
+        return ce.encrypt_bytes(payload, creds["passphrase"], iterations=iterations)
+    finally:
+        del payload
+
+
+def run_export_android_config(out_path_str: str | None = None) -> Path:
+    creds = load_credentials()
+    try:
+        out_path = Path(out_path_str) if out_path_str else (STATE_DIR / "michael_sync_config.enc")
+        if out_path.is_symlink():
+            raise ValueError("Refusing to write to a symlink.")
+        blob = build_android_sync_config_envelope(creds)
+        _atomic_write_bytes(out_path, blob)
+        print(f"Created encrypted Android sync config: {out_path}")
+        print("Contains ONLY OAuth token + ECDSA public verify key (NO passphrase, NO Kaggle private key).")
+        print("Copy it to your phone (USB or Google Drive), tap 'Import Sync Config (.enc)' in Michael,")
+        print("enter your export passphrase once, then delete the .enc file.")
+        return out_path
+    finally:
+        creds.clear()
+        del creds
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Michael automated Drive sync & Kaggle GPU trainer")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("oauth-setup", help="One-time PKCE Google Drive OAuth + ECDSA P-256 setup")
+    sub.add_parser("show-setup-values", help="Interactively print sealed values for Android/Kaggle setup (TTY only)")
+    p_exp_cfg = sub.add_parser(
+        "export-android-config",
+        help="Write MCL1-encrypted michael_sync_config.enc for 1-tap Android import (no typing)",
+    )
+    p_exp_cfg.add_argument("--out", default=None, help="Optional output path (default: orchestrator/.state/michael_sync_config.enc)")
     sub.add_parser("sync", help="Pull outboxes, merge encrypted snapshot, and update verified adapter")
     p_train = sub.add_parser("train", help="Sync, push private Kaggle T4 run, poll, and download adapter")
     p_train.add_argument("--force", action="store_true", help="Train even if fewer than 10 new answers")
+    p_train.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="Run once per daily slot when online; catch up until --min-lead-minutes before next slot",
+    )
+    p_train.add_argument("--schedule-time", default="21:30", help="Daily 24h local HH:MM target (default: 21:30)")
+    p_train.add_argument(
+        "--min-lead-minutes",
+        type=int,
+        default=60,
+        help="Skip catch-up if fewer than this many minutes remain before next daily run (default: 60)",
+    )
     sub.add_parser("status", help="Print safe non-sensitive sync/training status JSON")
     args = parser.parse_args()
 
     if args.cmd == "oauth-setup":
         run_oauth_setup()
+    elif args.cmd == "show-setup-values":
+        run_show_setup_values()
+    elif args.cmd == "export-android-config":
+        run_export_android_config(args.out)
     elif args.cmd == "sync":
         run_sync()
         print(json.dumps(get_safe_status(), indent=2))
     elif args.cmd == "train":
-        run_train(force=args.force)
-        print(json.dumps(get_safe_status(), indent=2))
+        if args.scheduled:
+            result = run_scheduled_train(
+                schedule_time=args.schedule_time,
+                min_lead_minutes=args.min_lead_minutes,
+                force=args.force,
+            )
+            print(json.dumps(result, indent=2))
+        else:
+            run_train(force=args.force)
+            print(json.dumps(get_safe_status(), indent=2))
     elif args.cmd == "status":
         print(json.dumps(get_safe_status(), indent=2))
 

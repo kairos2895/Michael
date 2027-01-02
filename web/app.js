@@ -1140,6 +1140,15 @@
         forceBtn.disabled = Boolean(st.running || isBusy);
         if (st.running) {
           syncPollTimer = setTimeout(loadStatus, 4000);
+        } else if (st.state === "error") {
+          setBanner(false, String(st.message || "Sync failed."));
+        } else if (
+          statusMsg &&
+          (statusMsg.startsWith("Sync started") || statusMsg.startsWith("Private Kaggle T4 training triggered"))
+        ) {
+          statusMsg = null;
+          errorMsg = null;
+          bannerBox.replaceChildren();
         }
       } catch (_) {
         if (ep !== lockEpoch || mySeq !== statusSeq || screen !== "sync") return;

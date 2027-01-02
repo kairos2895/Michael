@@ -47,6 +47,8 @@ data class SyncStatus(
     val activeAdapterCreatedAtMs: Long = 0L,
     val activeAdapterSha256: String? = null,
     val backupAdapterVersion: String? = null,
+    val remoteTrainState: String? = null,
+    val remoteTrainUpdatedAtMs: Long = 0L,
     val outboxPending: Boolean = false,
     val retryCount: Int = 0
 )
@@ -231,6 +233,8 @@ object SyncCredentialsStore {
             put("activeAdapterCreatedAtMs", status.activeAdapterCreatedAtMs.coerceAtLeast(0L))
             if (status.activeAdapterSha256 != null) put("activeAdapterSha256", status.activeAdapterSha256)
             if (status.backupAdapterVersion != null) put("backupAdapterVersion", status.backupAdapterVersion)
+            if (status.remoteTrainState != null) put("remoteTrainState", status.remoteTrainState)
+            put("remoteTrainUpdatedAtMs", status.remoteTrainUpdatedAtMs.coerceAtLeast(0L))
             put("outboxPending", status.outboxPending)
             put("retryCount", status.retryCount.coerceIn(0, 100))
         }
@@ -258,6 +262,9 @@ object SyncCredentialsStore {
                     .lowercase().takeIf { HEX64_RE.matches(it) },
                 backupAdapterVersion = obj.optString("backupAdapterVersion")
                     .takeIf { VERSION_RE.matches(it) },
+                remoteTrainState = obj.optString("remoteTrainState")
+                    .takeIf { it == "idle" || it == "training" || it == "error" },
+                remoteTrainUpdatedAtMs = obj.optLong("remoteTrainUpdatedAtMs", 0L).coerceAtLeast(0L),
                 outboxPending = obj.optBoolean("outboxPending", false),
                 retryCount = obj.optInt("retryCount", 0).coerceIn(0, 100)
             )

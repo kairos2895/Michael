@@ -39,12 +39,13 @@ python orchestrator\sync_and_train.py oauth-setup
 ### 3. Configure Android Daily Auto-Sync
 1. Open **Michael** → **Sync** tab → **Daily Drive Auto-Sync**.
 2. Enter your **OAuth Client ID**, **OAuth Client Secret** (masked), **OAuth Refresh Token** (masked), **Manifest Public Key** (from step 2), and your dedicated **Export Passphrase**.
+   - Need to view your sealed `refresh_token` / public key / Kaggle signing key once locally? Run `python orchestrator\sync_and_train.py show-setup-values` (interactive TTY only, asks for `YES`, never prints your passphrase).
    - Android does **not** save the passphrase or any passphrase-derived key on disk — only the OAuth token + P-256 **public** verify key in Android Keystore (`com.kairos.michael.sync_kek.v1`, `setUnlockedDeviceRequired(true)`).
    - If the phone is locked at the scheduled daily hour, Android keeps the daily schedule and retries automatically on first unlock with network.
 
 ### 4. Configure Private Kaggle T4 Trainer
 1. Install Kaggle CLI in `.venv`: `pip install kaggle`.
-2. Place your `kaggle.json` API token per Kaggle's account settings instructions (gitignored — never commit it).
+2. Save your Kaggle API token to `C:\Users\<YourWindowsUser>\.kaggle\access_token` (no file extension; or legacy `kaggle.json` if downloaded — never commit either).
 3. Edit `training/kaggle/kernel-metadata.json` and replace `REPLACE_WITH_KAGGLE_USERNAME` with your Kaggle username (keep `"is_private": true`).
 4. Build the self-contained single-file script once (also rebuilt automatically by `train`):
    ```powershell
@@ -61,9 +62,12 @@ python orchestrator\sync_and_train.py oauth-setup
    - *(Optional supply-chain pinning)* `MICHAEL_BASE_MODEL_REVISION` — 40-char HF commit SHA of `unsloth/Qwen3-4B`
    - *(Note on PyPI pinning)* For maximum supply-chain security, attach a verified `requirements.txt` with `--require-hashes` from a trusted environment.
 
-### 5. Optional Daily Windows Task Scheduler Job
+### 5. Optional Daily Windows Task Scheduler Job (with catch-up & 1h cutoff)
+Runs daily at your chosen local time (default `21:30`). If your laptop is off or offline, it catches up on wake/logon and checks every 30 minutes once internet is actually reachable — **skipping catch-up if less than 1 hour remains before the next day's run**:
 ```powershell
-schtasks /Create /TN "MichaelDailySync" /SC DAILY /ST 21:30 /TR "d:\Michael\.venv\Scripts\python.exe d:\Michael\orchestrator\sync_and_train.py train" /F
+.\orchestrator\install_schedule.ps1 -Time "21:30" -MinLeadMinutes 60
+# Remove later if needed:
+.\orchestrator\install_schedule.ps1 -Uninstall
 ```
 
 ## Manual Triggers

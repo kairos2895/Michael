@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
 
     private var pendingExportPassphrase: CharArray? = null
     private var pendingImportPassphrase: CharArray? = null
+    private var pendingSyncConfigPassphrase: CharArray? = null
     private var onVoiceResult: ((String) -> Unit)? = null
     private var authCancellation: CancellationSignal? = null
     private var pendingPreparedCipher: KeystoreManager.PreparedCipher? = null
@@ -92,6 +93,19 @@ class MainActivity : ComponentActivity() {
         pendingImportPassphrase = null
         if (uri != null && pass != null) {
             controller.importEncryptedFromUri(uri, pass)
+        } else {
+            CryptoEnvelope.zeroize(pass)
+        }
+    }
+
+    private val syncConfigImportLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        controller.endSystemPickerGrace()
+        val pass = pendingSyncConfigPassphrase
+        pendingSyncConfigPassphrase = null
+        if (uri != null && pass != null) {
+            controller.importSyncConfigFromUri(uri, pass)
         } else {
             CryptoEnvelope.zeroize(pass)
         }
@@ -272,8 +286,29 @@ class MainActivity : ComponentActivity() {
                                             controller.stageAndSyncNow(pass)
                                         }
                                     },
+                                    onImportSyncConfig = { handle ->
+                                        withClearedPassphrase(handle) { pass ->
+                                            try {
+                                                InputValidator.validatePassphrase(pass)
+                                            } catch (e: IllegalArgumentException) {
+                                                controller.showError(e.message ?: "Invalid passphrase.")
+                                                return@withClearedPassphrase
+                                            }
+                                            val copy = pass.copyOf()
+                                            clearPendingPassphrases()
+                                            pendingSyncConfigPassphrase = copy
+                                            controller.beginSystemPickerGrace()
+                                            try {
+                                                syncConfigImportLauncher.launch(arrayOf("*/*"))
+                                            } catch (_: Exception) {
+                                                controller.endSystemPickerGrace()
+                                                clearPendingPassphrases()
+                                                controller.showError("No file picker available to open sync config.")
+                                            }
+                                        }
+                                    },
                                     onDisconnectSync = { controller.disconnectAutoSync() },
-                                    onRefreshSync = { controller.refreshSyncStatus() },
+                                    onRefreshSync = { controller.refreshSyncStatus(checkDriveNow = true) },
                                     onExport = { handle ->
                                         withClearedPassphrase(handle) { pass ->
                                             try {
@@ -378,6 +413,8 @@ class MainActivity : ComponentActivity() {
         pendingExportPassphrase = null
         CryptoEnvelope.zeroize(pendingImportPassphrase)
         pendingImportPassphrase = null
+        CryptoEnvelope.zeroize(pendingSyncConfigPassphrase)
+        pendingSyncConfigPassphrase = null
     }
 
     private fun consumeDeckIntent(intent: Intent?) {

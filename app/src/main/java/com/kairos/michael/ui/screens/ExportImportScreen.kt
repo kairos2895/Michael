@@ -58,6 +58,7 @@ fun ExportImportScreen(
         onSuccess: () -> Unit
     ) -> Unit,
     onStageAndSyncNow: (PassphraseHandle) -> Unit,
+    onImportSyncConfig: (PassphraseHandle) -> Unit,
     onDisconnectSync: () -> Unit,
     onRefreshSync: () -> Unit,
     onExport: (PassphraseHandle) -> Unit,
@@ -147,8 +148,14 @@ fun ExportImportScreen(
                             .background(IndigoContainer)
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
+                        val badgeText = when {
+                            !state.syncConfigured -> "OFF"
+                            syncStatus.remoteTrainState == "training" -> "TRAINING"
+                            syncStatus.remoteTrainState == "error" -> "RETRY"
+                            else -> "ON"
+                        }
                         Text(
-                            text = if (state.syncConfigured) "ON" else "OFF",
+                            text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (state.syncConfigured) AmberSpark else IndigoGlow
                         )
@@ -164,6 +171,22 @@ fun ExportImportScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (syncStatus.remoteTrainState == "training" && syncStatus.remoteTrainUpdatedAtMs > 0L) {
+                    val ts = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+                        .format(Date(syncStatus.remoteTrainUpdatedAtMs))
+                    Text(
+                        text = "Kaggle T4 training ongoing (updated $ts)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberSpark
+                    )
+                } else if (syncStatus.remoteTrainState == "error") {
+                    Text(
+                        text = "Last Kaggle training run reported an error — check your private notebook.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
 
                 if (state.syncConfigured && !showSetup) {
                     PassphraseField(
@@ -189,8 +212,23 @@ fun ExportImportScreen(
                     }
                 } else {
                     Text(
-                        text = "Uses Google Drive 'drive.file' scope (HTTPS-only). Stores zero passphrase-derived data on disk — only the OAuth token + ECDSA P-256 public verify key in Keystore (locked-device protected).",
+                        text = "One-tap encrypted import (recommended): run `export-android-config` on your PC, copy `michael_sync_config.enc` via USB or Drive, type your export passphrase, and pick it below.",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    PassphraseField(
+                        handle = autoSyncHandle,
+                        placeholder = "Dedicated export passphrase (min 10 chars)"
+                    )
+                    PrimaryActionButton(
+                        text = "Import Sync Config (.enc)",
+                        onClick = { onImportSyncConfig(autoSyncHandle) },
+                        enabled = !state.isBusy,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "— or enter OAuth credentials manually (uses drive.file, stores only public verify key in Keystore) —",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     PrivateTextField(
@@ -217,10 +255,6 @@ fun ExportImportScreen(
                         singleLine = true,
                         maxLength = 256
                     )
-                    PassphraseField(
-                        handle = autoSyncHandle,
-                        placeholder = "Dedicated export passphrase (min 10 chars)"
-                    )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (showSetup) {
                             SecondaryActionButton(
@@ -229,8 +263,8 @@ fun ExportImportScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        PrimaryActionButton(
-                            text = "Enable Daily Sync",
+                        SecondaryActionButton(
+                            text = "Save Manual Setup",
                             onClick = {
                                 onConfigureAutoSync(
                                     clientId,

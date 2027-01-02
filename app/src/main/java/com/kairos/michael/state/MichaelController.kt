@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 
@@ -876,11 +877,15 @@ class MichaelController(private val appContext: Context) {
         }
     }
 
-    fun refreshSyncStatus() {
+    fun refreshSyncStatus(checkDriveNow: Boolean = false) {
         val epoch = sessionEpoch
         sessionScope.launch {
             val pair = withContext(Dispatchers.IO) {
-                SyncCredentialsStore.loadStatus(appContext) to SyncCredentialsStore.hasCredentialsFile(appContext)
+                val configured = SyncCredentialsStore.hasCredentialsFile(appContext)
+                if (checkDriveNow && configured) {
+                    SyncJobService.enqueueSyncSoon(appContext)
+                }
+                SyncCredentialsStore.loadStatus(appContext) to configured
             }
             if (sessionEpoch == epoch) {
                 _uiState.update { it.copy(syncStatus = pair.first, syncConfigured = pair.second) }
@@ -1033,6 +1038,104 @@ class MichaelController(private val appContext: Context) {
             } catch (_: Exception) {
                 if (sessionEpoch == epoch) {
                     _uiState.update { it.copy(isBusy = false, errorMessage = "Could not stage encrypted outbox.") }
+                }
+            } finally {
+                CryptoEnvelope.zeroize(passCopy)
+            }
+        }
+    }
+
+    fun importSyncConfigFromUri(uri: Uri, passphrase: CharArray, syncHour: Int = 21) {
+        if (_uiState.value.isLocked || currentVault == null) {
+            CryptoEnvelope.zeroize(passphrase)
+            _uiState.update { it.copy(errorMessage = "Vault locked before config import completed. Unlock and retry.") }
+            return
+        }
+        val passCopy = passphrase.copyOf()
+        CryptoEnvelope.zeroize(passphrase)
+        val epoch = sessionEpoch
+        val scope = sessionScope
+        _uiState.update { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+        scope.launch {
+            try {
+                InputValidator.validatePassphrase(passCopy)
+                val status = withContext(Dispatchers.IO) {
+                    vaultMutex.withLock {
+                        if (sessionEpoch != epoch) return@withLock null
+                        val vault = currentVault ?: return@withLock null
+                        val raw = readBytesBounded(uri, 16_384)
+                        val plain = try {
+                            CryptoEnvelope.decryptWithPassphrase(raw, passCopy)
+                        } finally {
+                            CryptoEnvelope.zeroize(raw)
+                        }
+                        val creds = try {
+                            val text = InputValidator.decodeUtf8Strict(plain)
+                            InputValidator.requireSafeJsonDepth(text, 4)
+                            val obj = JSONObject(text)
+                            if (obj.optString("type") != "sync_config") {
+                                throw IllegalArgumentException("Not a Michael sync config file.")
+                            }
+                            val schema = obj.opt("schemaVersion")
+                            if (schema !is Int || schema != 1) {
+                                throw IllegalArgumentException("Unsupported sync config version.")
+                            }
+                            val expectedTag = SyncCrypto.personaTag(vault.personaId)
+                            if (obj.optString("personaTag") != expectedTag) {
+                                throw IllegalArgumentException("Sync config belongs to a different persona.")
+                            }
+                            val cid = obj.optString("clientId").trim()
+                            val csec = obj.optString("clientSecret").trim()
+                            val rt = obj.optString("refreshToken").trim()
+                            val pubB64 = obj.optString("manifestPublicKeyB64").trim()
+                            if (cid.length !in 1..256 || csec.length > 256 || rt.length !in 1..1024) {
+                                throw IllegalArgumentException("Sync config contains invalid OAuth fields.")
+                            }
+                            if (!SyncCrypto.isValidManifestPublicKeyB64(pubB64)) {
+                                throw IllegalArgumentException("Sync config contains invalid ECDSA public key.")
+                            }
+                            SyncCredentials(
+                                clientId = cid,
+                                clientSecret = csec,
+                                refreshToken = rt,
+                                personaTag = expectedTag,
+                                manifestPublicKeyB64 = pubB64,
+                                enabled = true,
+                                syncHourUtcOrLocal = syncHour.coerceIn(0, 23)
+                            )
+                        } finally {
+                            CryptoEnvelope.zeroize(plain)
+                        }
+                        val env = store.exportPersonaEnvelope(vault, passCopy)
+                        try {
+                            SyncCredentialsStore.saveCredentials(appContext, creds)
+                            SyncCredentialsStore.stageOutboxEnvelope(appContext, vault.personaId, env)
+                        } finally {
+                            CryptoEnvelope.zeroize(env)
+                        }
+                        SyncJobService.scheduleNextDaily(appContext, creds.syncHourUtcOrLocal)
+                        SyncJobService.enqueueSyncSoon(appContext)
+                        SyncCredentialsStore.loadStatus(appContext)
+                    }
+                } ?: return@launch
+                if (sessionEpoch != epoch) return@launch
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        syncConfigured = true,
+                        syncStatus = status,
+                        statusMessage = "Sync config imported & Drive sync queued! Delete the temp .enc file."
+                    )
+                }
+            } catch (e: IllegalArgumentException) {
+                if (sessionEpoch == epoch) {
+                    _uiState.update { it.copy(isBusy = false, errorMessage = e.message) }
+                }
+            } catch (_: Exception) {
+                if (sessionEpoch == epoch) {
+                    _uiState.update {
+                        it.copy(isBusy = false, errorMessage = "Could not decrypt sync config (check passphrase).")
+                    }
                 }
             } finally {
                 CryptoEnvelope.zeroize(passCopy)

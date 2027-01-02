@@ -319,6 +319,26 @@ def _load_helpers():
     return ce, db
 
 
+def _publish_train_status(bearer: str, folder_id: str, persona_tag: str, state: str, run_tmp: Path) -> None:
+    """Publishes a tiny non-sensitive status heartbeat to Drive (safe when user's PC is off)."""
+    if state not in ("idle", "training", "error"):
+        return
+    try:
+        st_path = run_tmp / "train_status.json"
+        st_path.write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "personaTag": persona_tag,
+                "state": state,
+                "updatedAtMs": int(time.time() * 1000),
+            }),
+            encoding="utf-8",
+        )
+        _stream_upload_file(bearer, folder_id, f"train_status_{persona_tag}.json", st_path)
+    except Exception:
+        pass
+
+
 def _fetch_prev_manifest(bearer: str, folder_id: str, manifest_name: str, ce) -> dict[str, Any] | None:
     mid = _find_file(bearer, folder_id, manifest_name)
     if not mid:
@@ -330,60 +350,112 @@ def _fetch_prev_manifest(bearer: str, folder_id: str, manifest_name: str, ce) ->
     return obj if isinstance(obj, dict) else None
 
 
+def _sanitize_secret_error(exc: Exception, secret_vals: list[str]) -> str:
+    msg = str(exc).replace("\r", " ").replace("\n", " ").strip()
+    tok = os.environ.get("KAGGLE_USER_SECRETS_TOKEN") or ""
+    for sv in (*secret_vals, tok):
+        if sv and len(sv) >= 4:
+            msg = msg.replace(sv, "[REDACTED]")
+    msg = re.sub(r"\?\S+", "?[REDACTED]", msg)
+    msg = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", msg)
+    msg = re.sub(r"[A-Za-z0-9+/=._-]{28,}", "[REDACTED]", msg)
+    return msg[:160]
+
+
+def _read_secret_retry(
+    secrets_client: Any,
+    name: str,
+    required: bool = True,
+    attempts: int = 3,
+) -> str:
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            val = secrets_client.get_secret(name) or ""
+            if not isinstance(val, str):
+                raise ValueError("Secret value is not text.")
+            return val
+        except OSError as exc:
+            last_exc = exc
+            if attempt < attempts:
+                time.sleep(2.0)
+                continue
+            if required:
+                raise
+            print(
+                f"[warn] optional secret '{name}' unavailable after {attempts} attempts: {type(exc).__name__}",
+                flush=True,
+            )
+            return ""
+        except Exception as exc:
+            if required:
+                raise
+            print(
+                f"[warn] optional secret '{name}' unavailable: {type(exc).__name__}",
+                flush=True,
+            )
+            return ""
+    if last_exc and required:
+        raise last_exc
+    return ""
+
+
 def main() -> None:
-    _install_deps()
-    # Rebind cryptography symbols after pip install when running as single-file bundle.
-    if "AESGCM" in globals() and globals()["AESGCM"] is None:
-        from cryptography.hazmat.primitives import hashes as _h, serialization as _ser
-        from cryptography.hazmat.primitives.asymmetric import ec as _ec
-        from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _AESGCM
-        globals()["hashes"] = _h
-        globals()["serialization"] = _ser
-        globals()["ec"] = _ec
-        globals()["AESGCM"] = _AESGCM
-    ce, db = _load_helpers()
-
-    import datasets
-    import torch
-    from datasets import Dataset
-    from kaggle_secrets import UserSecretsClient
-    from trl import DPOConfig, DPOTrainer, SFTConfig, SFTTrainer
-    from unsloth import FastLanguageModel, PatchDPOTrainer
-
-    datasets.disable_caching()
     orig_cwd = os.getcwd()
-    # Fresh unpredictable temp dir; chdir so Unsloth/HF scratch stays OUT of /kaggle/working.
-    run_tmp = Path(tempfile.mkdtemp(prefix="mcl_run_"))
-    os.chdir(str(run_tmp))
-    adapter_dir = run_tmp / "adapter_out"
-    adapter_gguf = run_tmp / "lora.gguf"
-    adapter_enc = run_tmp / "lora.gguf.enc"
-    manifest_tmp = run_tmp / "manifest.json"
-    llama_dir = run_tmp / "llama.cpp"
-    sft_dir = run_tmp / "sft_out"
-    dpo_dir = run_tmp / "dpo_out"
-
+    run_tmp: Path | None = None
+    torch = None
     passphrase = client_id = client_secret = refresh_token = signing_key_b64 = persona_tag = bearer = None
+    pinned_llama_commit = base_model_rev = None
+    folder_id = None
     manifest = None
     model = tokenizer = trainer = dpo_trainer = None
     train_rows = holdout_rows = dpo_rows = None
+    loaded_secrets: list[str] = []
+    current_secret = "UserSecretsClient()"
+    stage = "reading_secrets"
     try:
-        secrets = UserSecretsClient()
-        passphrase = secrets.get_secret("MICHAEL_SYNC_PASSPHRASE") or ""
-        client_id = (secrets.get_secret("MICHAEL_GDRIVE_CLIENT_ID") or "").strip()
-        try:
-            client_secret = (secrets.get_secret("MICHAEL_GDRIVE_CLIENT_SECRET") or "").strip()
-        except Exception:
-            client_secret = ""
-        refresh_token = (secrets.get_secret("MICHAEL_GDRIVE_REFRESH_TOKEN") or "").strip()
-        signing_key_b64 = (secrets.get_secret("MICHAEL_MANIFEST_SIGNING_KEY_B64") or "").strip()
-        persona_tag = (secrets.get_secret("MICHAEL_PERSONA_TAG") or "").strip().lower()
-        pinned_llama_commit = (secrets.get_secret("MICHAEL_LLAMA_CPP_COMMIT") or "").strip().lower()
-        try:
-            base_model_rev = (secrets.get_secret("MICHAEL_BASE_MODEL_REVISION") or "").strip().lower()
-        except Exception:
-            base_model_rev = ""
+        # Read & validate secrets FIRST — before pip install / unsloth / os.chdir — so
+        # package upgrades cannot break kaggle_secrets and failures happen in ~2s instead of 75s.
+        print(f"[stage] {stage}", flush=True)
+        from kaggle_secrets import UserSecretsClient
 
+        secrets = UserSecretsClient()
+
+        def _req(name: str, strip: bool = True) -> str:
+            nonlocal current_secret
+            current_secret = name
+            val = _read_secret_retry(secrets, name, required=True)
+            val = val.strip() if strip else val
+            if val:
+                loaded_secrets.append(val)
+            return val
+
+        def _opt(name: str) -> str:
+            nonlocal current_secret
+            current_secret = name
+            val = _read_secret_retry(secrets, name, required=False).strip()
+            if val:
+                loaded_secrets.append(val)
+            return val
+
+        passphrase = _req("MICHAEL_SYNC_PASSPHRASE", strip=False)
+        client_id = _req("MICHAEL_GDRIVE_CLIENT_ID")
+        client_secret = _opt("MICHAEL_GDRIVE_CLIENT_SECRET")
+        refresh_token = _req("MICHAEL_GDRIVE_REFRESH_TOKEN")
+        signing_key_b64 = _req("MICHAEL_MANIFEST_SIGNING_KEY_B64")
+        persona_tag = _req("MICHAEL_PERSONA_TAG").lower()
+        pinned_llama_commit = _req("MICHAEL_LLAMA_CPP_COMMIT").lower()
+        base_model_rev = _opt("MICHAEL_BASE_MODEL_REVISION").lower()
+
+        current_secret = "validation"
+        if not passphrase:
+            raise ValueError("MICHAEL_SYNC_PASSPHRASE is empty.")
+        if not client_id:
+            raise ValueError("MICHAEL_GDRIVE_CLIENT_ID is empty.")
+        if not refresh_token:
+            raise ValueError("MICHAEL_GDRIVE_REFRESH_TOKEN is empty.")
+        if not signing_key_b64:
+            raise ValueError("MICHAEL_MANIFEST_SIGNING_KEY_B64 is empty.")
         if not re.fullmatch(r"\A[a-f0-9]{16}\Z", persona_tag):
             raise ValueError("MICHAEL_PERSONA_TAG must be 16 lowercase hex chars.")
         if not HEX40_RE.fullmatch(pinned_llama_commit):
@@ -392,19 +464,63 @@ def main() -> None:
             )
         if base_model_rev and not HEX40_RE.fullmatch(base_model_rev):
             raise ValueError("MICHAEL_BASE_MODEL_REVISION must be a 40-char hex commit SHA.")
-        # Validate signing key before starting expensive GPU training.
+
+        stage = "install_deps"
+        print(f"[stage] {stage}", flush=True)
+        _install_deps()
+        # Rebind cryptography symbols after pip install when running as single-file bundle.
+        if "AESGCM" in globals() and globals()["AESGCM"] is None:
+            from cryptography.hazmat.primitives import hashes as _h, serialization as _ser
+            from cryptography.hazmat.primitives.asymmetric import ec as _ec
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _AESGCM
+            globals()["hashes"] = _h
+            globals()["serialization"] = _ser
+            globals()["ec"] = _ec
+            globals()["AESGCM"] = _AESGCM
+        ce, db = _load_helpers()
+
+        stage = "init_runtime"
+        print(f"[stage] {stage}", flush=True)
         ce._load_ec_private_key(signing_key_b64)
 
+        # Import unsloth BEFORE trl/datasets/torch so all memory & speed patches apply cleanly.
+        from unsloth import FastLanguageModel, PatchDPOTrainer
+        import datasets
+        import torch as _torch
+        from datasets import Dataset
+        from trl import DPOConfig, DPOTrainer, SFTConfig, SFTTrainer
+
+        torch = _torch
+        datasets.disable_caching()
+        # Fresh unpredictable temp dir; chdir so Unsloth/HF scratch stays OUT of /kaggle/working.
+        run_tmp = Path(tempfile.mkdtemp(prefix="mcl_run_"))
+        os.chdir(str(run_tmp))
+        adapter_dir = run_tmp / "adapter_out"
+        adapter_gguf = run_tmp / "lora.gguf"
+        adapter_enc = run_tmp / "lora.gguf.enc"
+        manifest_tmp = run_tmp / "manifest.json"
+        llama_dir = run_tmp / "llama.cpp"
+        sft_dir = run_tmp / "sft_out"
+        dpo_dir = run_tmp / "dpo_out"
+
+        stage = "oauth_token"
+        print(f"[stage] {stage}", flush=True)
         bearer = _get_token(client_id, client_secret, refresh_token)
+        stage = "find_folder"
+        print(f"[stage] {stage}", flush=True)
         folder_id = _find_folder(bearer)
         merged_name = f"merged_{persona_tag}.jsonl.enc"
         merged_id = _find_file(bearer, folder_id, merged_name)
         if not merged_id:
             raise RuntimeError("Merged encrypted dataset not found in Google Drive/Michael.")
 
+        stage = "download_dataset"
+        print(f"[stage] {stage}", flush=True)
         enc_blob = _download_bounded(bearer, merged_id, MAX_ENC_DATASET)
         dataset_digest = hashlib.sha256(enc_blob).hexdigest()
 
+        stage = "decrypt_dataset"
+        print(f"[stage] {stage}", flush=True)
         vault = ce.load_jsonl_records_from_envelope(enc_blob, passphrase)
         del enc_blob
         pid = ce.validate_persona_id(vault["meta"]["personaId"])
@@ -418,6 +534,8 @@ def main() -> None:
         print(f"NonHoldout={non_holdout_count} | RawDPO={len(vault['dpo'])}")
         if non_holdout_count < 10:
             raise RuntimeError("Need at least 10 non-holdout answers before training.")
+
+        _publish_train_status(bearer, folder_id, persona_tag, "training", run_tmp)
 
         train_rows, holdout_rows = db.split_and_build_sft(
             vault["answers"], persona_id=pid, replay_ratio=0.25
@@ -436,6 +554,8 @@ def main() -> None:
         }
         if base_model_rev:
             load_kwargs["revision"] = base_model_rev
+        stage = "load_model"
+        print(f"[stage] {stage}", flush=True)
         model, tokenizer = FastLanguageModel.from_pretrained(**load_kwargs)
         model = FastLanguageModel.get_peft_model(
             model,
@@ -479,6 +599,8 @@ def main() -> None:
                 report_to="none",
             ),
         )
+        stage = "sft_train"
+        print(f"[stage] {stage}", flush=True)
         trainer.train()
 
         if len(dpo_rows) >= 10:
@@ -516,11 +638,15 @@ def main() -> None:
                     report_to="none",
                 ),
             )
+            stage = "dpo_train"
+            print(f"[stage] {stage}", flush=True)
             dpo_trainer.train()
 
         model.save_pretrained(str(adapter_dir))
         tokenizer.save_pretrained(str(adapter_dir))
 
+        stage = "convert_gguf"
+        print(f"[stage] {stage}", flush=True)
         # Mandatory pinned commit SHA checkout (zero unpinned HEAD clone).
         subprocess.check_call(["git", "init", str(llama_dir)])
         subprocess.check_call(["git", "-C", str(llama_dir), "remote", "add", "origin", "https://github.com/ggml-org/llama.cpp.git"])
@@ -539,6 +665,8 @@ def main() -> None:
                 h_plain.update(chunk)
         adapter_sha = h_plain.hexdigest()
 
+        stage = "encrypt_and_upload"
+        print(f"[stage] {stage}", flush=True)
         with adapter_gguf.open("rb") as fin, adapter_enc.open("wb") as fout:
             enc_sha = ce.encrypt_stream_mca1(fin, plain_size, fout, passphrase)
 
@@ -585,21 +713,44 @@ def main() -> None:
         if prev_enc_name:
             keep_set.add(prev_enc_name)
         _prune_old_adapters(bearer, folder_id, persona_tag, keep_set)
+        _publish_train_status(bearer, folder_id, persona_tag, "idle", run_tmp)
         print(f"Published encrypted adapter {version} ({round(plain_size / (1024 * 1024), 1)} MB).")
     except Exception as exc:
-        print(f"Training job failed safely: {type(exc).__name__}", file=sys.stderr)
+        if stage == "reading_secrets":
+            has_tok = bool(os.environ.get("KAGGLE_USER_SECRETS_TOKEN"))
+            has_url = bool(os.environ.get("KAGGLE_URL_BASE"))
+            detail = _sanitize_secret_error(exc, loaded_secrets)
+            print(
+                f"Training job failed safely at stage '{stage}' "
+                f"(secret={current_secret}, secrets_token_present={has_tok}, "
+                f"url_base_present={has_url}): {type(exc).__name__}: {detail}",
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            print(
+                f"Training job failed safely at stage '{stage}': {type(exc).__name__}",
+                file=sys.stderr,
+                flush=True,
+            )
+        if bearer and folder_id and persona_tag and run_tmp is not None:
+            _publish_train_status(bearer, folder_id, persona_tag, "error", run_tmp)
         raise SystemExit(1) from None
     finally:
         try:
             os.chdir(orig_cwd)
         except Exception:
             pass
-        for p in [run_tmp, Path.home() / ".cache" / "huggingface" / "datasets"]:
-            _wipe_path_safe(p)
+        if run_tmp is not None:
+            _wipe_path_safe(run_tmp)
+        _wipe_path_safe(Path.home() / ".cache" / "huggingface" / "datasets")
+        loaded_secrets.clear()
+        del loaded_secrets
         del model, tokenizer, trainer, dpo_trainer, train_rows, holdout_rows, dpo_rows
         del passphrase, client_id, client_secret, refresh_token, signing_key_b64, persona_tag, bearer, manifest
+        del pinned_llama_commit, base_model_rev
         gc.collect()
-        if torch.cuda.is_available():
+        if torch is not None and torch.cuda.is_available():
             torch.cuda.empty_cache()
 
 

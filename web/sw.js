@@ -1,6 +1,6 @@
-// Offline static-shell service worker (allowlisted paths only, stale-while-revalidate).
+// Offline static-shell service worker (allowlisted paths only, network-first with offline fallback).
 // Never caches API calls, vault blobs, query-string URLs, or non-basic responses.
-const CACHE_NAME = "michael-pwa-shell-v5";
+const CACHE_NAME = "michael-pwa-shell-v6";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -44,17 +44,18 @@ self.addEventListener("fetch", (event) => {
   if (!ALLOWED_PATHS.has(url.pathname)) return;
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
-      const cached = await cache.match(req);
-      const network = fetch(req)
-        .then((res) => {
-          const cc = res.headers.get("Cache-Control") || "";
-          if (res && res.ok && res.type === "basic" && !/no-store/i.test(cc)) {
-            cache.put(req, res.clone());
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || network;
+      try {
+        const res = await fetch(req);
+        const cc = res.headers.get("Cache-Control") || "";
+        if (res && res.ok && res.type === "basic" && !/no-store/i.test(cc)) {
+          cache.put(req, res.clone());
+        }
+        return res;
+      } catch (_) {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        throw _;
+      }
     })
   );
 });

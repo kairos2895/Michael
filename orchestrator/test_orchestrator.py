@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ast
+from datetime import datetime, timedelta, timezone
 import http.client
 import http.server
 import json
@@ -292,6 +293,81 @@ class TestOrchestratorAndWebApi(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+    def test_android_sync_config_envelope_excludes_private_key_and_passphrase(self) -> None:
+        priv_b64, pub_b64 = ce.generate_manifest_keypair()
+        creds = {
+            "persona_id": "default",
+            "client_id": "123.apps.googleusercontent.com",
+            "client_secret": "GOCSPX-test-secret",
+            "refresh_token": "1//0g-test-refresh-token",
+            "passphrase": "my-super-secret-passphrase",
+            "manifest_public_key_b64": pub_b64,
+            "manifest_private_key_b64": priv_b64,
+        }
+        blob = orch.build_android_sync_config_envelope(creds, iterations=100_000)
+        decoded = json.loads(ce.decrypt_bytes(blob, creds["passphrase"]).decode("utf-8"))
+        self.assertEqual(decoded["type"], "sync_config")
+        self.assertEqual(decoded["schemaVersion"], 1)
+        self.assertEqual(decoded["personaTag"], ce.persona_tag("default"))
+        self.assertEqual(decoded["manifestPublicKeyB64"], pub_b64)
+        self.assertNotIn("manifestPrivateKeyB64", decoded)
+        self.assertNotIn("manifest_private_key_b64", decoded)
+        self.assertNotIn("passphrase", decoded)
+        self.assertNotIn(priv_b64, json.dumps(decoded))
+        self.assertNotIn(creds["passphrase"], json.dumps(decoded))
+
+    def test_evaluate_schedule_window_catchup_and_1h_cutoff(self) -> None:
+        tz = timezone(timedelta(hours=5, minutes=30))
+        jan2_2130 = datetime(2027, 1, 2, 21, 30, tzinfo=tz)
+        jan2_2130_ms = int(jan2_2130.timestamp() * 1000)
+
+        # Exact target time: due for Jan 2 slot
+        due, slot_ms, _ = orch.evaluate_schedule_window(jan2_2130, "21:30", 0, 60)
+        self.assertTrue(due)
+        self.assertEqual(slot_ms, jan2_2130_ms)
+
+        # Already completed for Jan 2 slot: skip next morning
+        jan3_0900 = datetime(2027, 1, 3, 9, 0, tzinfo=tz)
+        due, _, _ = orch.evaluate_schedule_window(jan3_0900, "21:30", jan2_2130_ms, 60)
+        self.assertFalse(due)
+
+        # Missed Jan 2 night, laptop comes online at 20:29 on Jan 3 (61m left): catch up
+        jan3_2029 = datetime(2027, 1, 3, 20, 29, tzinfo=tz)
+        due, slot_ms, _ = orch.evaluate_schedule_window(jan3_2029, "21:30", 0, 60)
+        self.assertTrue(due)
+        self.assertEqual(slot_ms, jan2_2130_ms)
+
+        # Missed Jan 2 night, laptop comes online at 20:30 or 20:45 on Jan 3 (<= 60m left): skip
+        for m in (30, 45):
+            now_near = datetime(2027, 1, 3, 20, m, tzinfo=tz)
+            due, _, msg = orch.evaluate_schedule_window(now_near, "21:30", 0, 60)
+            self.assertFalse(due)
+            self.assertIn("60m", msg)
+
+        # Next day 21:30 starts fresh slot (even though Jan 2 was completed)
+        jan3_2130 = datetime(2027, 1, 3, 21, 30, tzinfo=tz)
+        due, new_slot_ms, _ = orch.evaluate_schedule_window(jan3_2130, "21:30", jan2_2130_ms, 60)
+        self.assertTrue(due)
+        self.assertGreater(new_slot_ms, jan2_2130_ms)
+
+        # Error retry backoff prevents hammering until cooldown elapses
+        err_ms = int(datetime(2027, 1, 3, 9, 0, tzinfo=tz).timestamp() * 1000)
+        due, _, _ = orch.evaluate_schedule_window(
+            datetime(2027, 1, 3, 9, 10, tzinfo=tz), "21:30", 0, 60, last_error_at_ms=err_ms, error_retry_count=1
+        )
+        self.assertFalse(due)
+        due, _, _ = orch.evaluate_schedule_window(
+            datetime(2027, 1, 3, 9, 16, tzinfo=tz), "21:30", 0, 60, last_error_at_ms=err_ms, error_retry_count=1
+        )
+        self.assertTrue(due)
+
+        # Reject invalid schedule parameters
+        with self.assertRaises(ValueError):
+            orch.evaluate_schedule_window(jan2_2130, "25:00", 0, 60)
+        with self.assertRaises(ValueError):
+            orch.evaluate_schedule_window(jan2_2130, "21:30", 0, 0)
 
 
 if __name__ == "__main__":

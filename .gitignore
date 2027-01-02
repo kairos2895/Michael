@@ -1,6 +1,7 @@
 # Android / Gradle / IDE
 *.iml
 .gradle/
+.kotlin/
 build/
 /local.properties
 local.properties
@@ -32,6 +33,7 @@ env/
 orchestrator/.state/
 adapters/
 training/kaggle/train_kaggle_bundled.py
+training/kaggle/kernel-metadata.json
 *.enc
 *.jsonl
 *.jsonl.enc
@@ -51,9 +53,12 @@ training/kaggle/train_kaggle_bundled.py
 *.pem
 *.key
 kaggle.json
+access_token
 client_secret*.json
 credentials.json
 token.json
+*.p12
+*.pfx
 
 # Python caches
 __pycache__/
